@@ -1,0 +1,19 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Folder Name="/samples/">
+    <Project Path="samples/CsvGen.Sample/CsvGen.Sample.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/CsvGen/CsvGen.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CsvGen.Tests/CsvGen.Tests.csproj" />
+  </Folder>
+</Solution>
