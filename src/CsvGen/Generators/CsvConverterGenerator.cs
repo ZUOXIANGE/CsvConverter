@@ -129,13 +129,15 @@ public sealed class CsvConverterGenerator : IIncrementalGenerator
         sb.AppendLine("        if (options.HasHeader) CsvWriter.WriteHeader(sw, __HeaderNames, options);");
         sb.AppendLine("        foreach (var item in items)");
         sb.AppendLine("        {");
-        sb.AppendLine("            var fields = new string?[__HeaderNames.Length];");
         for (int i = 0; i < orderedProps.Count; i++)
         {
             var p = orderedProps[i];
-            sb.AppendLine(GenerateWriteFieldCode(p, i));
+            var expr = GenerateWriteFieldExpr(p);
+            sb.AppendLine(i == 0
+                ? $"            sw.Write(CsvUtils.Escape({expr}, options.Separator, options.Quote));"
+                : $"            sw.Write(options.Separator); sw.Write(CsvUtils.Escape({expr}, options.Separator, options.Quote));");
         }
-        sb.AppendLine("            CsvWriter.WriteRecord(sw, fields, options);");
+        sb.AppendLine("            sw.WriteLine();");
         sb.AppendLine("        }");
         sb.AppendLine("        return sw.ToString();");
         sb.AppendLine("    }\n");
@@ -146,13 +148,15 @@ public sealed class CsvConverterGenerator : IIncrementalGenerator
         sb.AppendLine("        if (options.HasHeader) CsvWriter.WriteHeader(writer, __HeaderNames, options);");
         sb.AppendLine("        foreach (var item in items)");
         sb.AppendLine("        {");
-        sb.AppendLine("            var fields = new string?[__HeaderNames.Length];");
         for (int i = 0; i < orderedProps.Count; i++)
         {
             var p = orderedProps[i];
-            sb.AppendLine(GenerateWriteFieldCode(p, i));
+            var expr = GenerateWriteFieldExpr(p);
+            sb.AppendLine(i == 0
+                ? $"            writer.Write(CsvUtils.Escape({expr}, options.Separator, options.Quote));"
+                : $"            writer.Write(options.Separator); writer.Write(CsvUtils.Escape({expr}, options.Separator, options.Quote));");
         }
-        sb.AppendLine("            CsvWriter.WriteRecord(writer, fields, options);");
+        sb.AppendLine("            writer.WriteLine();");
         sb.AppendLine("        }");
         sb.AppendLine("    }\n");
 
@@ -168,11 +172,13 @@ public sealed class CsvConverterGenerator : IIncrementalGenerator
         sb.AppendLine("            idxMap = CsvUtils.BuildHeaderIndexMap(header, __HeaderNames, System.StringComparer.OrdinalIgnoreCase);");
         sb.AppendLine("        }");
         sb.AppendLine("        var optsNoHeader = new CsvOptions { HasHeader = false, Separator = options.Separator, Quote = options.Quote, TrimWhiteSpace = options.TrimWhiteSpace, Strict = options.Strict, Culture = options.Culture, DateTimeFormat = options.DateTimeFormat };");
-        sb.AppendLine("        foreach (var fields in CsvReader.Read(sr, optsNoHeader))");
+        sb.AppendLine("        if (idxMap is null)");
         sb.AppendLine("        {");
+        sb.AppendLine("            foreach (var fields in CsvReader.Read(sr, optsNoHeader))");
+        sb.AppendLine("            {");
         for (int i = 0; i < orderedProps.Count; i++)
         {
-            sb.AppendLine($"            var f{i} = idxMap is null ? ({i} < fields.Length ? fields[{i}] : string.Empty) : ((idxMap[{i}] >= 0 && idxMap[{i}] < fields.Length) ? fields[idxMap[{i}]] : string.Empty);");
+            sb.AppendLine($"                var f{i} = {i} < fields.Length ? fields[{i}] : string.Empty;");
         }
         for (int i = 0; i < orderedProps.Count; i++)
         {
@@ -191,12 +197,12 @@ public sealed class CsvConverterGenerator : IIncrementalGenerator
             {
                 init = "default;";
             }
-            sb.AppendLine($"            {tdecl.ToDisplayString()} __p{i} = {init}");
+            sb.AppendLine($"                {tdecl.ToDisplayString()} __p{i} = {init}");
         }
         for (int i = 0; i < orderedProps.Count; i++)
         {
             var p = orderedProps[i];
-            sb.AppendLine(GenerateReadFieldCode(p, i, $"f{i}", $"__p{i}"));
+            sb.AppendLine(GenerateReadFieldCode(p, i, $"f{i}", $"__p{i}").Replace("            ", "                "));
         }
         ctor = typeSymbol.InstanceConstructors
             .Where(c => c.DeclaredAccessibility == Accessibility.Public)
@@ -207,26 +213,84 @@ public sealed class CsvConverterGenerator : IIncrementalGenerator
         if (useCtor)
         {
             var args = string.Join(", ", ctor!.Parameters.Select(p => $"__p{propIndexByName[p.Name]}"));
-            sb.AppendLine($"            var item = new {typeSymbol.ToDisplayString()}({args}) {{");
+            sb.AppendLine($"                var item = new {typeSymbol.ToDisplayString()}({args}) {{");
             for (int i = 0; i < orderedProps.Count; i++)
             {
                 var p = orderedProps[i];
                 if (ctor.Parameters.Any(cp => cp.Name == p.Name)) continue;
-                sb.AppendLine($"                {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
+                sb.AppendLine($"                    {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
             }
-            sb.AppendLine("            };");
+            sb.AppendLine("                };");
         }
         else
         {
-            sb.AppendLine($"            var item = new {typeSymbol.ToDisplayString()} {{");
+            sb.AppendLine($"                var item = new {typeSymbol.ToDisplayString()} {{");
             for (int i = 0; i < orderedProps.Count; i++)
             {
                 var p = orderedProps[i];
-                sb.AppendLine($"                {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
+                sb.AppendLine($"                    {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
             }
-            sb.AppendLine("            };");
+            sb.AppendLine("                };");
         }
-        sb.AppendLine("            list.Add(item);");
+        sb.AppendLine("                list.Add(item);");
+        sb.AppendLine("            }");
+        sb.AppendLine("        }");
+        sb.AppendLine("        else");
+        sb.AppendLine("        {");
+        sb.AppendLine("            foreach (var fields in CsvReader.Read(sr, optsNoHeader))");
+        sb.AppendLine("            {");
+        for (int i = 0; i < orderedProps.Count; i++)
+        {
+            sb.AppendLine($"                var f{i} = ((idxMap[{i}] >= 0 && idxMap[{i}] < fields.Length) ? fields[idxMap[{i}]] : string.Empty);");
+        }
+        for (int i = 0; i < orderedProps.Count; i++)
+        {
+            var p = orderedProps[i];
+            var tdecl = p.Symbol.Type;
+            string init;
+            if (tdecl.SpecialType == SpecialType.System_String)
+            {
+                init = tdecl.NullableAnnotation == NullableAnnotation.Annotated ? "default;" : "string.Empty;";
+            }
+            else if (tdecl.IsReferenceType && tdecl.NullableAnnotation != NullableAnnotation.Annotated)
+            {
+                init = "default!;";
+            }
+            else
+            {
+                init = "default;";
+            }
+            sb.AppendLine($"                {tdecl.ToDisplayString()} __p{i} = {init}");
+        }
+        for (int i = 0; i < orderedProps.Count; i++)
+        {
+            var p = orderedProps[i];
+            sb.AppendLine(GenerateReadFieldCode(p, i, $"f{i}", $"__p{i}").Replace("            ", "                "));
+        }
+        if (useCtor)
+        {
+            var args = string.Join(", ", ctor!.Parameters.Select(p => $"__p{propIndexByName[p.Name]}"));
+            sb.AppendLine($"                var item = new {typeSymbol.ToDisplayString()}({args}) {{");
+            for (int i = 0; i < orderedProps.Count; i++)
+            {
+                var p = orderedProps[i];
+                if (ctor.Parameters.Any(cp => cp.Name == p.Name)) continue;
+                sb.AppendLine($"                    {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
+            }
+            sb.AppendLine("                };");
+        }
+        else
+        {
+            sb.AppendLine($"                var item = new {typeSymbol.ToDisplayString()} {{");
+            for (int i = 0; i < orderedProps.Count; i++)
+            {
+                var p = orderedProps[i];
+                sb.AppendLine($"                    {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
+            }
+            sb.AppendLine("                };");
+        }
+        sb.AppendLine("                list.Add(item);");
+        sb.AppendLine("            }");
         sb.AppendLine("        }");
         sb.AppendLine("        return list;");
         sb.AppendLine("    }\n");
@@ -242,11 +306,13 @@ public sealed class CsvConverterGenerator : IIncrementalGenerator
         sb.AppendLine("            idxMap = CsvUtils.BuildHeaderIndexMap(header, __HeaderNames, System.StringComparer.OrdinalIgnoreCase);");
         sb.AppendLine("        }");
         sb.AppendLine("        var optsNoHeader = new CsvOptions { HasHeader = false, Separator = options.Separator, Quote = options.Quote, TrimWhiteSpace = options.TrimWhiteSpace, Strict = options.Strict, Culture = options.Culture, DateTimeFormat = options.DateTimeFormat };");
-        sb.AppendLine("        foreach (var fields in CsvReader.Read(r, optsNoHeader))");
+        sb.AppendLine("        if (idxMap is null)");
         sb.AppendLine("        {");
+        sb.AppendLine("            foreach (var fields in CsvReader.Read(r, optsNoHeader))");
+        sb.AppendLine("            {");
         for (int i = 0; i < orderedProps.Count; i++)
         {
-            sb.AppendLine($"            var f{i} = idxMap is null ? ({i} < fields.Length ? fields[{i}] : string.Empty) : ((idxMap[{i}] >= 0 && idxMap[{i}] < fields.Length) ? fields[idxMap[{i}]] : string.Empty);");
+            sb.AppendLine($"                var f{i} = {i} < fields.Length ? fields[{i}] : string.Empty;");
         }
         for (int i = 0; i < orderedProps.Count; i++)
         {
@@ -265,43 +331,96 @@ public sealed class CsvConverterGenerator : IIncrementalGenerator
             {
                 init = "default;";
             }
-            sb.AppendLine($"            {tdecl.ToDisplayString()} __p{i} = {init}");
+            sb.AppendLine($"                {tdecl.ToDisplayString()} __p{i} = {init}");
         }
         for (int i = 0; i < orderedProps.Count; i++)
         {
             var p = orderedProps[i];
-            sb.AppendLine(GenerateReadFieldCode(p, i, $"f{i}", $"__p{i}"));
+            sb.AppendLine(GenerateReadFieldCode(p, i, $"f{i}", $"__p{i}").Replace("            ", "                "));
         }
-        ctor = typeSymbol.InstanceConstructors
-            .Where(c => c.DeclaredAccessibility == Accessibility.Public)
-            .OrderByDescending(c => c.Parameters.Length)
-            .FirstOrDefault();
-        propIndexByName = orderedProps.Select((p, i) => (p.Name, Index: i)).ToDictionary(x => x.Name, x => x.Index, StringComparer.Ordinal);
-        useCtor = ctor is not null && ctor.Parameters.Length > 0 && ctor.Parameters.All(p => propIndexByName.ContainsKey(p.Name));
         if (useCtor)
         {
             var args = string.Join(", ", ctor!.Parameters.Select(p => $"__p{propIndexByName[p.Name]}"));
-            sb.AppendLine($"            var item = new {typeSymbol.ToDisplayString()}({args}) {{");
+            sb.AppendLine($"                var item = new {typeSymbol.ToDisplayString()}({args}) {{");
             for (int i = 0; i < orderedProps.Count; i++)
             {
                 var p = orderedProps[i];
                 if (ctor.Parameters.Any(cp => cp.Name == p.Name)) continue;
-                sb.AppendLine($"                {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
+                sb.AppendLine($"                    {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
             }
-            sb.AppendLine("            };");
-            sb.AppendLine("            yield return item;");
+            sb.AppendLine("                };");
+            sb.AppendLine("                yield return item;");
         }
         else
         {
-            sb.AppendLine($"            var item = new {typeSymbol.ToDisplayString()} {{");
+            sb.AppendLine($"                var item = new {typeSymbol.ToDisplayString()} {{");
             for (int i = 0; i < orderedProps.Count; i++)
             {
                 var p = orderedProps[i];
-                sb.AppendLine($"                {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
+                sb.AppendLine($"                    {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
             }
-            sb.AppendLine("            };");
-            sb.AppendLine("            yield return item;");
+            sb.AppendLine("                };");
+            sb.AppendLine("                yield return item;");
         }
+        sb.AppendLine("            }");
+        sb.AppendLine("        }");
+        sb.AppendLine("        else");
+        sb.AppendLine("        {");
+        sb.AppendLine("            foreach (var fields in CsvReader.Read(r, optsNoHeader))");
+        sb.AppendLine("            {");
+        for (int i = 0; i < orderedProps.Count; i++)
+        {
+            sb.AppendLine($"                var f{i} = ((idxMap[{i}] >= 0 && idxMap[{i}] < fields.Length) ? fields[idxMap[{i}]] : string.Empty);");
+        }
+        for (int i = 0; i < orderedProps.Count; i++)
+        {
+            var p = orderedProps[i];
+            var tdecl = p.Symbol.Type;
+            string init;
+            if (tdecl.SpecialType == SpecialType.System_String)
+            {
+                init = tdecl.NullableAnnotation == NullableAnnotation.Annotated ? "default;" : "string.Empty;";
+            }
+            else if (tdecl.IsReferenceType && tdecl.NullableAnnotation != NullableAnnotation.Annotated)
+            {
+                init = "default!;";
+            }
+            else
+            {
+                init = "default;";
+            }
+            sb.AppendLine($"                {tdecl.ToDisplayString()} __p{i} = {init}");
+        }
+        for (int i = 0; i < orderedProps.Count; i++)
+        {
+            var p = orderedProps[i];
+            sb.AppendLine(GenerateReadFieldCode(p, i, $"f{i}", $"__p{i}").Replace("            ", "                "));
+        }
+        if (useCtor)
+        {
+            var args = string.Join(", ", ctor!.Parameters.Select(p => $"__p{propIndexByName[p.Name]}"));
+            sb.AppendLine($"                var item = new {typeSymbol.ToDisplayString()}({args}) {{");
+            for (int i = 0; i < orderedProps.Count; i++)
+            {
+                var p = orderedProps[i];
+                if (ctor.Parameters.Any(cp => cp.Name == p.Name)) continue;
+                sb.AppendLine($"                    {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
+            }
+            sb.AppendLine("                };");
+            sb.AppendLine("                yield return item;");
+        }
+        else
+        {
+            sb.AppendLine($"                var item = new {typeSymbol.ToDisplayString()} {{");
+            for (int i = 0; i < orderedProps.Count; i++)
+            {
+                var p = orderedProps[i];
+                sb.AppendLine($"                    {p.Name} = __p{i}{(i < orderedProps.Count - 1 ? "," : string.Empty)}");
+            }
+            sb.AppendLine("                };");
+            sb.AppendLine("                yield return item;");
+        }
+        sb.AppendLine("            }");
         sb.AppendLine("        }");
         sb.AppendLine("    }");
 
@@ -458,6 +577,76 @@ public sealed class CsvConverterGenerator : IIncrementalGenerator
         return $"            fields[{position}] = item.{p.Name}?.ToString();";
     }
 
+    private static string GenerateWriteFieldExpr(PropertyInfo p)
+    {
+        var t = p.Symbol.Type;
+        string src = $"item.{p.Name}";
+        string culture = "options.Culture";
+        if (IsNullable(t, out var underlying))
+        {
+            if (underlying!.TypeKind == TypeKind.Enum)
+                return $"{src} is null ? null : {src}.Value.ToString()";
+            if (IsGuid(underlying!))
+                return $"{src}?.ToString()";
+            if (IsDateOnly(underlying!))
+                return $"{src} is null ? null : (options.DateOnlyFormat is null ? {src}.Value.ToString({culture}) : {src}.Value.ToString(options.DateOnlyFormat, {culture}))";
+            if (IsDateTimeOffset(underlying!))
+                return $"{src} is null ? null : (options.DateTimeFormat is null ? {src}.Value.ToString(\"yyyy-MM-ddTHH:mm:sszzz\", {culture}) : {src}.Value.ToString(options.DateTimeFormat, {culture}))";
+            if (IsTimeSpan(underlying!))
+                return $"(options.TimeSpanFormat is null ? {src}?.ToString() : {src}?.ToString(options.TimeSpanFormat, {culture}))";
+            switch (underlying!.SpecialType)
+            {
+                case SpecialType.System_String: return src;
+                case SpecialType.System_Boolean: return $"{src}?.ToString()";
+                case SpecialType.System_DateTime: return $"{src} is null ? null : (options.DateTimeFormat is null ? {src}.Value.ToString({culture}) : {src}.Value.ToString(options.DateTimeFormat, {culture}))";
+                case SpecialType.System_Decimal: return $"{src}?.ToString({culture})";
+                case SpecialType.System_Double: return $"{src}?.ToString({culture})";
+                case SpecialType.System_Single: return $"{src}?.ToString({culture})";
+                case SpecialType.System_Int16: return $"{src}?.ToString({culture})";
+                case SpecialType.System_Int32: return $"{src}?.ToString({culture})";
+                case SpecialType.System_Int64: return $"{src}?.ToString({culture})";
+                case SpecialType.System_UInt16: return $"{src}?.ToString({culture})";
+                case SpecialType.System_UInt32: return $"{src}?.ToString({culture})";
+                case SpecialType.System_UInt64: return $"{src}?.ToString({culture})";
+                case SpecialType.System_Byte: return $"{src}?.ToString({culture})";
+                case SpecialType.System_SByte: return $"{src}?.ToString({culture})";
+                case SpecialType.System_Char: return $"{src}?.ToString()";
+            }
+        }
+        else
+        {
+            if (t.TypeKind == TypeKind.Enum)
+                return $"item.{p.Name}.ToString()";
+            if (IsGuid(t))
+                return $"item.{p.Name}.ToString()";
+            if (IsDateOnly(t))
+                return $"options.DateOnlyFormat is null ? item.{p.Name}.ToString({culture}) : item.{p.Name}.ToString(options.DateOnlyFormat, {culture})";
+            if (IsDateTimeOffset(t))
+                return $"options.DateTimeFormat is null ? item.{p.Name}.ToString(\"yyyy-MM-ddTHH:mm:sszzz\", {culture}) : item.{p.Name}.ToString(options.DateTimeFormat, {culture})";
+            if (IsTimeSpan(t))
+                return $"options.TimeSpanFormat is null ? item.{p.Name}.ToString() : item.{p.Name}.ToString(options.TimeSpanFormat, {culture})";
+            switch (t.SpecialType)
+            {
+                case SpecialType.System_String: return $"item.{p.Name}";
+                case SpecialType.System_Boolean: return $"item.{p.Name}.ToString()";
+                case SpecialType.System_DateTime: return $"options.DateTimeFormat is null ? item.{p.Name}.ToString({culture}) : item.{p.Name}.ToString(options.DateTimeFormat, {culture})";
+                case SpecialType.System_Decimal: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_Double: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_Single: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_Int16: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_Int32: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_Int64: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_UInt16: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_UInt32: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_UInt64: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_Byte: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_SByte: return $"item.{p.Name}.ToString({culture})";
+                case SpecialType.System_Char: return $"item.{p.Name}.ToString()";
+            }
+        }
+        return $"item.{p.Name}?.ToString()";
+    }
+
     /// <summary>
     /// 生成将字段文本解析为属性目标变量的代码片段。
     /// </summary>
@@ -468,32 +657,32 @@ public sealed class CsvConverterGenerator : IIncrementalGenerator
         if (IsNullable(t, out var underlying))
         {
             if (underlying!.TypeKind == TypeKind.Enum)
-                return $"            if (string.IsNullOrEmpty({fieldVar})) {{ {targetVar} = default; }} else if (Enum.TryParse<{underlying.ToDisplayString()}>(@{fieldVar}, ignoreCase: true, out var e)) {{ {targetVar} = e; }}";
+                return $"            if (string.IsNullOrEmpty({fieldVar})) {{ {targetVar} = null; }} else if (Enum.TryParse<{underlying.ToDisplayString()}>(@{fieldVar}, ignoreCase: true, out var e)) {{ {targetVar} = e; }}";
             if (IsGuid(underlying!))
-                return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default : Guid.Parse({fieldVar});";
+                return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : Guid.Parse({fieldVar});";
             if (IsDateOnly(underlying!))
-                return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default : (options.DateOnlyFormat is null ? DateOnly.Parse({fieldVar}, options.Culture) : DateOnly.ParseExact({fieldVar}, options.DateOnlyFormat, options.Culture));";
+                return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : (options.DateOnlyFormat is null ? DateOnly.Parse({fieldVar}, options.Culture) : DateOnly.ParseExact({fieldVar}, options.DateOnlyFormat, options.Culture));";
             if (IsDateTimeOffset(underlying!))
-                return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default : DateTimeOffset.Parse({fieldVar}, options.Culture);";
+                return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : DateTimeOffset.Parse({fieldVar}, options.Culture);";
             if (IsTimeSpan(underlying!))
-                return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default : TimeSpan.Parse({fieldVar});";
+                return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : TimeSpan.Parse({fieldVar});";
             switch (underlying!.SpecialType)
             {
                 case SpecialType.System_String: return $"            {targetVar} = {fieldVar};";
-                case SpecialType.System_Boolean: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(bool?) : bool.Parse({fieldVar});";
-                case SpecialType.System_DateTime: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(DateTime?) : DateTime.Parse({fieldVar}, options.Culture);";
-                case SpecialType.System_Decimal: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(decimal?) : decimal.Parse({fieldVar}, {culture});";
-                case SpecialType.System_Double: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(double?) : double.Parse({fieldVar}, {culture});";
-                case SpecialType.System_Single: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(float?) : float.Parse({fieldVar}, {culture});";
-                case SpecialType.System_Int16: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(short?) : short.Parse({fieldVar}, {culture});";
-                case SpecialType.System_Int32: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(int?) : int.Parse({fieldVar}, {culture});";
-                case SpecialType.System_Int64: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(long?) : long.Parse({fieldVar}, {culture});";
-                case SpecialType.System_UInt16: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(ushort?) : ushort.Parse({fieldVar}, {culture});";
-                case SpecialType.System_UInt32: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(uint?) : uint.Parse({fieldVar}, {culture});";
-                case SpecialType.System_UInt64: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(ulong?) : ulong.Parse({fieldVar}, {culture});";
-                case SpecialType.System_Byte: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(byte?) : byte.Parse({fieldVar}, {culture});";
-                case SpecialType.System_SByte: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(sbyte?) : sbyte.Parse({fieldVar}, {culture});";
-                case SpecialType.System_Char: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? default(char?) : char.Parse({fieldVar});";
+                case SpecialType.System_Boolean: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : bool.Parse({fieldVar});";
+                case SpecialType.System_DateTime: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : DateTime.Parse({fieldVar}, options.Culture);";
+                case SpecialType.System_Decimal: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : decimal.Parse({fieldVar}, {culture});";
+                case SpecialType.System_Double: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : double.Parse({fieldVar}, {culture});";
+                case SpecialType.System_Single: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : float.Parse({fieldVar}, {culture});";
+                case SpecialType.System_Int16: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : short.Parse({fieldVar}, {culture});";
+                case SpecialType.System_Int32: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : int.Parse({fieldVar}, {culture});";
+                case SpecialType.System_Int64: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : long.Parse({fieldVar}, {culture});";
+                case SpecialType.System_UInt16: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : ushort.Parse({fieldVar}, {culture});";
+                case SpecialType.System_UInt32: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : uint.Parse({fieldVar}, {culture});";
+                case SpecialType.System_UInt64: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : ulong.Parse({fieldVar}, {culture});";
+                case SpecialType.System_Byte: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : byte.Parse({fieldVar}, {culture});";
+                case SpecialType.System_SByte: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : sbyte.Parse({fieldVar}, {culture});";
+                case SpecialType.System_Char: return $"            {targetVar} = string.IsNullOrEmpty({fieldVar}) ? null : char.Parse({fieldVar});";
             }
         }
         else
